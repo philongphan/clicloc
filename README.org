@@ -1,7 +1,7 @@
 Disclaimer: this package was created using LLM. However this README is human-written to provide the motivation and idea behind it. So no emojis or mermaid diagrams :)
 
 ** Idea
-How nice would it be to have a quick helper in the terminal when you don't know the exact syntax of a command? This is what this package aims to solve. Directly in the Eshell terminal the LLM provides the right command or helps explaining things.
+How nice would it be to have a quick helper in the terminal when you don't know the exact syntax of a command? This is what this package aims to solve. Directly in the Eshell terminal you get help from an LLM to formulate a command or explanation. This is useful in situations where you don't want to switch application/window or when a full chat/agent might be too much. 
 
 The overall philosophy is:
 - tighly integrated with existing packages (eshell, gptel)
@@ -24,8 +24,10 @@ cloc explain me the error
 Assume previous command was =uv --help=
 
 #+begin_src bash
-clic install ruff globally on my system
+clic 'install ruff globally on my system'
 #+end_src
+
+The apostrophes are optional but helpful in case of ambiguity.
 
 ** Commands
 
@@ -34,4 +36,31 @@ clic install ruff globally on my system
 - =clo=: Instead of returning a command, the output is written similar to stdout
 - =cloc=: the =clo= version of =clic=
 
+** Recommendations
 
+Use a fast model at low thinking to get better interactivity. The aim is to provide quick answers to rather simple question. If you can run a decent local LLM there is even the privacy bonus.
+Very convenient with =consult-history= to go back to previous queries. Feel free to override the system prompt to your custom preferences.
+
+** Installation and configuration
+
+Dependencies
+- Emacs 27.1 or newer
+- gptel 0.9.0 or newer (configured with a backend/model)
+
+#+begin_src elisp
+(use-package clicloc
+  :vc (:url "https://github.com/philongphan/clicloc"))
+  :after (eshell gptel)
+  :custom
+  ;; Optional overrides (nil inherits your active gptel settings)
+  ;; (clicloc-model 'gpt-6-luna)
+  ;; (clicloc-temperature 0.2)
+  (clicloc-default-context-count 1) ;; number of past messages to include 
+  (clicloc-max-context-chars 12000)) ;; truncation in case we have very long log outputs
+#+end_src
+
+** Credits
+
+- [[https://github.com/karthink/gptel][gptel]] by Karthik Chikmagalur
+- eshell by John Wiegley
+ 
