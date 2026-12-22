@@ -1,0 +1,37 @@
+Disclaimer: this package was created using LLM. However this README is human-written to provide the motivation and idea behind it. So no emojis or mermaid diagrams :)
+
+** Idea
+How nice would it be to have a quick helper in the terminal when you don't know the exact syntax of a command? This is what this package aims to solve. Directly in the Eshell terminal the LLM provides the right command or helps explaining things.
+
+The overall philosophy is:
+- tighly integrated with existing packages (eshell, gptel)
+- safe: commands are not executed, but just provided for review or editing
+- quick and focused: no need to switch to chat window to ask something, quick answers provided (no tools, just simple answers)
+
+** Use cases
+
+*Execute some hard to remember commands*
+#+begin_src bash
+cli last 10 commits from author X
+#+end_src
+
+*Understand problem of program execution*
+#+begin_src bash
+cloc explain me the error
+#+end_src
+
+*Find right flags for CLI program*
+Assume previous command was =uv --help=
+
+#+begin_src bash
+clic install ruff globally on my system
+#+end_src
+
+** Commands
+
+- =cli=: Used to get a command in the next Eshell prompt
+- =clic=: Similar to =cli=, but allows additional context. By default includes last command and output as context, but takes optional argument to include more
+- =clo=: Instead of returning a command, the output is written similar to stdout
+- =cloc=: the =clo= version of =clic=
+
+
