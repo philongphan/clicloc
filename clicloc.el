@@ -2,11 +2,11 @@
 
 ;; Copyright (C) 2026
 
-;; Author: clicloc contributors
+;; Author: Phi-Long Phan
 ;; Version: 0.1.0
 ;; Package-Requires: ((emacs "27.1") (gptel "0.9.0"))
-;; Keywords: tools, convenience, processes, terminals, ai
-;; URL: https://github.com/example/clicloc.el
+;; Keywords: eshell, gptel, llm
+;; URL: https://github.com/philongphan/clicloc
 
 ;; This file is not part of GNU Emacs.
 
@@ -45,13 +45,29 @@
 
 ;;; Code:
 
+;;; clicloc.el --- Natural language Eshell commands powered by gptel -*- lexical-binding: t; -*-
+
 (require 'eshell)
 (require 'em-prompt)
 (require 'esh-io)
 (require 'subr-x)
 (require 'gptel)
 
+(defvar gptel-use-tools)
+(defvar gptel-tools)
+(defvar gptel-use-context)
+(defvar gptel-context)
+(defvar gptel-include-reasoning)
+(defvar gptel--request-params)
+(defvar gptel--schema)
+(defvar gptel-max-tokens)
+(defvar gptel-cache)
+(defvar gptel-track-media)
+(defvar gptel--request-alist)
 (declare-function gptel-abort "gptel-request" (buf))
+(declare-function gptel-fsm-info "gptel-request" (fsm))
+(declare-function gptel-backend-host "gptel-request" (backend))
+(declare-function gptel-backend-endpoint "gptel-request" (backend))
 (declare-function gptel-get-backend "gptel" (name))
 (declare-function eshell-interactive-output-p "esh-io" (&optional _output-type))
 
@@ -110,6 +126,73 @@ When nil, the active `gptel-temperature' is used."
                  (number :tag "Temperature"))
   :group 'clicloc)
 
+(defcustom clicloc-max-tokens nil
+  "Isolated `gptel-max-tokens' value for clicloc requests.
+Does not inherit the global `gptel-max-tokens' setting."
+  :type '(choice (const :tag "Backend default" nil)
+                 (integer :tag "Max tokens"))
+  :group 'clicloc)
+
+(defcustom clicloc-use-tools nil
+  "Isolated `gptel-use-tools' value for clicloc requests.
+Defaults to nil so no tool calls are made regardless of global gptel settings."
+  :type '(choice (const :tag "Disabled" nil)
+                 (const :tag "Enabled" t)
+                 (const :tag "Force" force))
+  :group 'clicloc)
+
+(defcustom clicloc-tools nil
+  "Isolated `gptel-tools' list for clicloc requests.
+Only used when `clicloc-use-tools' is non-nil."
+  :type '(repeat sexp)
+  :group 'clicloc)
+
+(defcustom clicloc-use-context nil
+  "Isolated `gptel-use-context' value for clicloc requests.
+Defaults to nil so external `gptel' context files/buffers are never sent.
+This does not affect Eshell history extraction performed by `clic'/`cloc'."
+  :type '(choice (const :tag "Disabled" nil)
+                 (const :tag "With system message" system)
+                 (const :tag "With user prompt" user))
+  :group 'clicloc)
+
+(defcustom clicloc-context nil
+  "Isolated `gptel-context' list for clicloc requests.
+Only used when `clicloc-use-context' is non-nil."
+  :type '(repeat sexp)
+  :group 'clicloc)
+
+(defcustom clicloc-include-reasoning nil
+  "Isolated `gptel-include-reasoning' value for clicloc requests.
+Defaults to nil to omit reasoning text blocks from responses."
+  :type '(choice (const :tag "Omit" nil)
+                 (const :tag "Ignore on subsequent turns" ignore)
+                 (const :tag "Include" t)
+                 (string :tag "Redirect to buffer name"))
+  :group 'clicloc)
+
+(defcustom clicloc-reasoning-effort 'low
+  "Reasoning effort for clicloc requests on supported backends.
+Automatically translated into `gptel--request-params' for OpenAI Responses
+API (`/responses'), OpenRouter, and OpenAI Chat Completions backends.
+For Anthropic, Gemini, or custom APIs, set `clicloc-request-params' directly."
+  :type '(choice (const :tag "Backend/model default" nil)
+                 (const :tag "None" none)
+                 (const :tag "Minimal" minimal)
+                 (const :tag "Low" low)
+                 (const :tag "Medium" medium)
+                 (const :tag "High" high)
+                 (string :tag "Custom level")
+                 (integer :tag "Thinking token budget (OpenRouter)"))
+  :group 'clicloc)
+
+(defcustom clicloc-request-params nil
+  "Additional `gptel--request-params' plist for clicloc requests.
+Merged on top of parameters derived from `clicloc-reasoning-effort'.
+Does not inherit the global `gptel--request-params' setting."
+  :type 'plist
+  :group 'clicloc)
+
 (defcustom clicloc-stream t
   "Whether async interactive `clo' and `cloc' requests stream output.
 `cli' and `clic' always buffer the complete response before insertion so
@@ -118,7 +201,7 @@ Blocking/piped `clo' and `cloc' requests always run non-streaming."
   :type 'boolean
   :group 'clicloc)
 
-(defcustom clicloc-clo-blocking 'auto
+(defcustom clicloc-clo-blocking t
   "Controls whether `clo' and `cloc' block waiting for the response.
 - `auto': Block when stdout is piped or redirected; run asynchronously
   when output goes interactively to the Eshell buffer.
@@ -127,6 +210,11 @@ Blocking/piped `clo' and `cloc' requests always run non-streaming."
   :type '(choice (const :tag "Auto (block when piped/redirected)" auto)
                  (const :tag "Always block" t)
                  (const :tag "Always async" nil))
+  :group 'clicloc)
+
+(defcustom clicloc-debug nil
+  "When non-nil, log gptel callback payloads for `clicloc--request-sync'."
+  :type 'boolean
   :group 'clicloc)
 
 (defcustom clicloc-request-timeout 60
@@ -354,7 +442,7 @@ Returns a string with no text properties, or nil if no history is available."
   (funcall (or clicloc-command-sanitizer #'clicloc-default-sanitize-command)
            response))
 
-;;; gptel Dispatch
+;;; gptel Isolation & Dispatch
 
 (defun clicloc--resolve-backend ()
   "Resolve `clicloc-backend' to a backend object or fallback to `gptel-backend'."
@@ -367,78 +455,239 @@ Returns a string with no text properties, or nil if no history is available."
       gptel-backend))
    (t clicloc-backend)))
 
+(defun clicloc--merge-plists (&rest plists)
+  "Return a new plist merging PLISTS left to right; later values win."
+  (let ((result nil))
+    (dolist (plist plists result)
+      (while plist
+        (setq result (plist-put result (car plist) (cadr plist)))
+        (setq plist (cddr plist))))))
+
+(defun clicloc--reasoning-effort-params (backend model)
+  "Return API request params plist for `clicloc-reasoning-effort'.
+BACKEND is the resolved `gptel-backend' and MODEL is the resolved `gptel-model'."
+  (when clicloc-reasoning-effort
+    (let* ((caps (and (symbolp model) (get model :capabilities)))
+           (reasoning-p (or (null caps) (memq 'reasoning caps)))
+           (effort-str (if (symbolp clicloc-reasoning-effort)
+                           (symbol-name clicloc-reasoning-effort)
+                         (format "%s" clicloc-reasoning-effort)))
+           (type (type-of backend))
+           (host (if (fboundp 'gptel-backend-host)
+                     (or (gptel-backend-host backend) "")
+                   ""))
+           (endpoint (if (fboundp 'gptel-backend-endpoint)
+                         (or (gptel-backend-endpoint backend) "")
+                       "")))
+      (cond
+       ((not reasoning-p) nil)
+       ;; OpenAI Responses API (including OAuth / Azure Responses endpoints).
+       ((or (eq type 'gptel-openai-responses)
+            (string-match-p "/responses\\'" endpoint))
+        (unless (integerp clicloc-reasoning-effort)
+          `(:reasoning (:effort ,effort-str))))
+       ;; OpenRouter unified reasoning parameter.
+       ((string-match-p "openrouter\\.ai" host)
+        (if (integerp clicloc-reasoning-effort)
+            `(:reasoning (:max_tokens ,clicloc-reasoning-effort))
+          `(:reasoning (:effort ,effort-str))))
+       ;; OpenAI Chat Completions compatible backends.
+       ((eq type 'gptel-openai)
+        (unless (integerp clicloc-reasoning-effort)
+          `(:reasoning_effort ,effort-str)))
+       ;; Anthropic / Gemini / others: use `clicloc-request-params' explicitly
+       ;; so we never send an unsupported parameter or clobber nested plists.
+       (t nil)))))
+
+(defun clicloc--resolve-request-params (backend model)
+  "Build the isolated `gptel--request-params' plist for BACKEND and MODEL."
+  (clicloc--merge-plists
+   (clicloc--reasoning-effort-params backend model)
+   clicloc-request-params))
+
+(defun clicloc--make-request-buffer ()
+  "Create a temporary buffer with isolated `gptel' settings for clicloc.
+Reads fallback backend/model/temperature from the current buffer first, then
+sets all request-shaping `gptel-*' variables buffer-locally inside the
+returned buffer so global or Eshell-local `gptel' settings do not leak."
+  (let* ((backend (clicloc--resolve-backend))
+         (model (or clicloc-model gptel-model))
+         (temperature (or clicloc-temperature gptel-temperature))
+         (max-tokens clicloc-max-tokens)
+         (req-params (clicloc--resolve-request-params backend model))
+         (req-buf (generate-new-buffer " *clicloc-req*")))
+    (with-current-buffer req-buf
+      (setq-local gptel-backend backend)
+      (setq-local gptel-model model)
+      (setq-local gptel-temperature temperature)
+      (setq-local gptel-max-tokens max-tokens)
+      (setq-local gptel-use-tools clicloc-use-tools)
+      (setq-local gptel-tools clicloc-tools)
+      (setq-local gptel-use-context clicloc-use-context)
+      (setq-local gptel-context clicloc-context)
+      (setq-local gptel-include-reasoning clicloc-include-reasoning)
+      (setq-local gptel--request-params req-params)
+      (setq-local gptel--schema nil)
+      (setq-local gptel-cache nil)
+      (setq-local gptel-track-media nil))
+    req-buf))
+
 (defun clicloc--format-error (info)
   "Extract a readable error description from gptel callback INFO plist."
   (let ((status (and (listp info) (plist-get info :status)))
+        (http-status (and (listp info) (plist-get info :http-status)))
         (err (and (listp info) (plist-get info :error))))
     (cond
-     ((stringp status) status)
      ((stringp err) err)
      ((and err (listp err)) (or (plist-get err :message) (format "%S" err)))
+     ((and (stringp status) (member http-status '("200" "100")))
+      (format "%s (empty response from model)" status))
+     ((stringp status) status)
      (t "Unknown error"))))
 
+(defun clicloc--sync-request-pending-p (buf)
+  "Return non-nil if `gptel--request-alist' tracks an active request for BUF."
+  (and (boundp 'gptel--request-alist)
+       (fboundp 'gptel-fsm-info)
+       (let ((found nil))
+         (dolist (entry gptel--request-alist found)
+           (let ((fsm (car-safe (cdr-safe entry))))
+             (when (and fsm
+                        (eq (plist-get (gptel-fsm-info fsm) :buffer) buf))
+               (setq found t)))))))
+
 (defun clicloc--request-async (prompt system stream callback)
-  "Dispatch an asynchronous `gptel-request' for PROMPT with SYSTEM prompt.
+  "Dispatch an isolated asynchronous `gptel-request' for PROMPT with SYSTEM.
 Calls CALLBACK with gptel's `(RESPONSE INFO)` arguments.  When STREAM is
 non-nil, streaming chunks are passed through to CALLBACK."
-  (let ((gptel-backend (clicloc--resolve-backend))
-        (gptel-model (or clicloc-model gptel-model))
-        (gptel-temperature (or clicloc-temperature gptel-temperature)))
-    (gptel-request prompt
-      :system system
-      :stream stream
-      :callback callback)))
+  (let ((req-buf (clicloc--make-request-buffer)))
+    (when clicloc-debug
+      (message "clicloc: send tools=%S context=%S include-reasoning=%S params=%S"
+               (buffer-local-value 'gptel-use-tools req-buf)
+               (buffer-local-value 'gptel-use-context req-buf)
+               (buffer-local-value 'gptel-include-reasoning req-buf)
+               (buffer-local-value 'gptel--request-params req-buf)))
+    (condition-case err
+        (with-current-buffer req-buf
+          (gptel-request prompt
+            :buffer req-buf
+            :system system
+            :stream stream
+            :context nil
+            :callback
+            (lambda (response info)
+              (let ((terminal (or (and (stringp response)
+                                       (not (and stream (plist-get info :stream))))
+                                  (eq response t)
+                                  (eq response 'abort)
+                                  (and (not (consp response))
+                                       (not (stringp response))))))
+                (unwind-protect
+                    (funcall callback response info)
+                  (when (and terminal (buffer-live-p req-buf))
+                    (kill-buffer req-buf)))))))
+      (error
+       (when (buffer-live-p req-buf)
+         (kill-buffer req-buf))
+       (signal (car err) (cdr err))))))
 
 (defun clicloc--request-sync (prompt system)
-  "Send PROMPT with SYSTEM prompt synchronously via `gptel-request'.
+  "Send PROMPT with SYSTEM synchronously via an isolated `gptel-request'.
 Blocks up to `clicloc-request-timeout' seconds while pumping process output.
 Returns the response string, or signals an error on failure, timeout, or quit."
   (let ((done nil)
         (answer nil)
+        (chunks nil)
         (err-msg nil)
+        (saw-reasoning nil)
+        (saw-tool-call nil)
+        (last-info nil)
+        (tracked nil)
         (start-time (float-time))
-        (temp-buf (generate-new-buffer " *clicloc-sync*")))
+        (req-buf (clicloc--make-request-buffer)))
     (unwind-protect
         (progn
-          (let ((gptel-backend (clicloc--resolve-backend))
-                (gptel-model (or clicloc-model gptel-model))
-                (gptel-temperature (or clicloc-temperature gptel-temperature)))
+          (when clicloc-debug
+            (message "clicloc: send tools=%S context=%S include-reasoning=%S params=%S"
+                     (buffer-local-value 'gptel-use-tools req-buf)
+                     (buffer-local-value 'gptel-use-context req-buf)
+                     (buffer-local-value 'gptel-include-reasoning req-buf)
+                     (buffer-local-value 'gptel--request-params req-buf)))
+          (with-current-buffer req-buf
             (gptel-request prompt
-              :buffer temp-buf
+              :buffer req-buf
               :system system
               :stream nil
+              :context nil
               :callback
               (lambda (response info)
+                (setq last-info info)
+                (when clicloc-debug
+                  (message "clicloc: response=%S status=%S http=%S stream=%S error=%S stop=%S"
+                           response
+                           (and (listp info) (plist-get info :status))
+                           (and (listp info) (plist-get info :http-status))
+                           (and (listp info) (plist-get info :stream))
+                           (and (listp info) (plist-get info :error))
+                           (and (listp info) (plist-get info :stop-reason))))
                 (cond
+                 ;; Ignore reasoning / tool-call callbacks from thinking models.
+                 ((consp response)
+                  (pcase (car response)
+                    ('reasoning (setq saw-reasoning t))
+                    ('tool-call (setq saw-tool-call t))))
+                 ;; Complete non-streaming response, or chunk if backend streams.
                  ((stringp response)
-                  (setq answer response))
+                  (if (plist-get info :stream)
+                      (push response chunks)
+                    (setq answer response
+                          done t)))
+                 ;; Stream completion marker.
+                 ((eq response t)
+                  (when chunks
+                    (setq answer (apply #'concat (nreverse chunks))))
+                  (setq done t))
                  ((eq response 'abort)
-                  (setq err-msg "Request aborted"))
+                  (setq err-msg "Request aborted"
+                        done t))
                  (t
-                  (setq err-msg (clicloc--format-error info))))
-                (setq done t))))
+                  (setq err-msg (clicloc--format-error info)
+                        done t))))))
+          (setq tracked (clicloc--sync-request-pending-p req-buf))
           (let ((completed
                  (with-local-quit
                    (while (not done)
-                     (when (and clicloc-request-timeout
-                                (> clicloc-request-timeout 0)
-                                (> (- (float-time) start-time)
-                                   clicloc-request-timeout))
+                     (cond
+                      ((and clicloc-request-timeout
+                            (> clicloc-request-timeout 0)
+                            (> (- (float-time) start-time)
+                               clicloc-request-timeout))
                        (setq err-msg (format "Request timed out after %ds"
                                              clicloc-request-timeout)
                              done t))
-                     (unless done
-                       (accept-process-output nil 0.05)))
+                      (t
+                       (accept-process-output nil 0.05)
+                       (when (and (not done)
+                                  tracked
+                                  saw-reasoning
+                                  (not saw-tool-call)
+                                  (not (clicloc--sync-request-pending-p req-buf)))
+                         (setq err-msg
+                               (format "Model returned reasoning only without final text (%s)"
+                                       (or (and (listp last-info)
+                                                (plist-get last-info :status))
+                                           "no status"))
+                               done t)))))
                    t)))
             (unless completed
-              (when (and (fboundp 'gptel-abort) (buffer-live-p temp-buf))
-                (ignore-errors (gptel-abort temp-buf)))
+              (when (and (fboundp 'gptel-abort) (buffer-live-p req-buf))
+                (ignore-errors (gptel-abort req-buf)))
               (user-error "clicloc: Request aborted")))
           (when err-msg
             (error "clicloc: %s" err-msg))
           (or answer ""))
-      (when (buffer-live-p temp-buf)
-        (kill-buffer temp-buf)))))
+      (when (buffer-live-p req-buf)
+        (kill-buffer req-buf)))))
 
 ;;; Eshell Output & Prompt Insertion
 
@@ -500,11 +749,14 @@ RETRIES times."
      nil
      (lambda (response info)
        (cond
+        ;; Ignore reasoning / tool-call callbacks from thinking models.
+        ((consp response) nil)
         ((stringp response)
          (let ((cmd (clicloc--sanitize-command response)))
            (if (string-empty-p cmd)
                (message "clicloc: Model returned an empty command")
              (clicloc--insert-into-prompt buf cmd))))
+        ((eq response t) nil)
         ((eq response 'abort)
          (message "clicloc: Request aborted"))
         (t
@@ -605,7 +857,7 @@ non-nil; otherwise streams or inserts asynchronously above the next prompt."
           ((consp response) nil)
           ;; Streaming text chunk or complete non-streaming response.
           ((stringp response)
-           (if stream
+           (if (and stream (plist-get info :stream))
                (progn
                  (if first-chunk
                      (progn
@@ -665,8 +917,7 @@ specifies how many previous turns to include; otherwise
 ;;;###autoload
 (defun eshell/clo (&rest args)
   "Ask gptel a question described by ARGS and print the answer in Eshell.
-Runs asynchronously in interactive sessions and blocks automatically when
-piped or redirected (controlled by `clicloc-clo-blocking')."
+Runs synchronously by default; controlled by `clicloc-clo-blocking'."
   (let* ((parsed (clicloc--parse-args args nil))
          (prompt (cdr parsed)))
     (clicloc--run-clo prompt clicloc-clo-system-prompt)))
