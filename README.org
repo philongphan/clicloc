@@ -4,7 +4,7 @@ Disclaimer: this package was created using LLM. However this README is human-wri
 How nice would it be to have a quick helper in the terminal when you don't know the exact syntax of a command? This is what this package aims to solve. Directly in the Eshell terminal you get help from an LLM to formulate a command or explanation. This is useful in situations where you don't want to switch application/window or when a full chat/agent might be too much. 
 
 The overall philosophy is:
-- tighly integrated with existing packages (eshell, gptel)
+- tightly integrated with existing packages (eshell, gptel)
 - safe: commands are not executed, but just provided for review or editing
 - quick and focused: no need to switch to chat window to ask something, quick answers provided (no tools, just simple answers)
 
@@ -44,12 +44,12 @@ Very convenient with =consult-history= to go back to previous queries. Feel free
 ** Installation and configuration
 
 Dependencies
-- Emacs 27.1 or newer
+- Emacs 29.1 or newer 
 - gptel 0.9.0 or newer (configured with a backend/model)
 
 #+begin_src elisp
 (use-package clicloc
-  :vc (:url "https://github.com/philongphan/clicloc"))
+  :vc (:url "https://github.com/philongphan/clicloc")
   :after (eshell gptel)
   :custom
   ;; Optional overrides (nil inherits your active gptel settings)
