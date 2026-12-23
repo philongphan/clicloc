@@ -1,5 +1,7 @@
 Disclaimer: this package was created using LLM. However this README is human-written to provide the motivation and idea behind it. So no emojis or mermaid diagrams :)
 
+https://github.com/user-attachments/assets/55337537-26c8-4a67-96a0-86459a439c95
+
 ** Idea
 How nice would it be to have a quick helper in the terminal when you don't know the exact syntax of a command? This is what this package aims to solve. Directly in the Eshell terminal you get help from an LLM to formulate a command or explanation. This is useful in situations where you don't want to switch application/window or when a full chat/agent might be too much. 
 
